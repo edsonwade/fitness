@@ -1,22 +1,36 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 
-import { useT } from '../../i18n/locale-context';
+import { useLocale } from '../../i18n/locale-context';
 import { Icon } from '../../ui/Icon';
 import { ThemeToggle } from '../../ui/ThemeToggle';
 import { askNotifyPermission } from '../calendar/notify';
 import { notifyScreen, readNotifyEnv, setRestOverOn, useRestOverOn, type NotifyScreen } from './notifications';
+import { loadPushPrefs, PUSH_OFF, PUSH_ON, pushSupported, savePushPrefs, usePushWeek, type PushKind, type PushPrefs } from './push';
 
 /**
  * O ecrã Notificações — skill phase-026-notificacoes, `proto/v2/13-notificacoes.html`:
  * frame 1 (o pedido), frame 3 (recusada), frame 4 (iPhone fora do ecrã principal), e as
  * notificações já ligadas. Entra-se por Perfil › Definições (escolha dele, 2026-09-27).
  *
- * Só o "Descanso acabou" funciona: é local. Os outros três precisam de servidor e ficam
- * à vista, desligados e inertes (escolha dele, "Mostrar, desligados").
+ * O "Descanso acabou" é local. Os outros três chegam com a app fechada, por Web Push e
+ * pela Edge Function push-cron (T2, ordem dele de 2026-10-17); antes de ativar, os
+ * interruptores escolhem o que o "Ativar" vai ligar.
  */
-/** Um interruptor do frame 1. `live` falso: desligado e inerte, como os três com servidor. */
-function Row({ label, hint, on, live }: { label: string; hint: string; on: boolean; live: boolean }) {
+/** Um interruptor do frame 1. `live` falso: desligado e inerte (bloqueado pelo browser). */
+function Row({
+  label,
+  hint,
+  on,
+  live,
+  onToggle,
+}: {
+  label: string;
+  hint: string;
+  on: boolean;
+  live: boolean;
+  onToggle: () => void;
+}) {
   return (
     <div className="switch-row">
       <div style={{ flex: '1 1 auto', minWidth: 0 }}>
@@ -30,33 +44,86 @@ function Row({ label, hint, on, live }: { label: string; hint: string; on: boole
         aria-checked={live && on}
         aria-label={label}
         disabled={!live}
-        onClick={live ? () => setRestOverOn(!on) : undefined}
+        onClick={live ? onToggle : undefined}
       />
     </div>
   );
 }
 
 export function Notifications() {
-  const t = useT().notify;
+  const { locale, t: copy } = useLocale();
+  const t = copy.notify;
   const navigate = useNavigate();
   const [screen, setScreen] = useState<NotifyScreen>(() => notifyScreen(readNotifyEnv()));
   const restOn = useRestOverOn();
+  const week = usePushWeek();
+  const push = pushSupported();
+  // Antes de ativar é o que o "Ativar" vai ligar (os três, como o frame 1); depois é o que
+  // está gravado para este aparelho.
+  const [prefs, setPrefs] = useState<PushPrefs>(screen === 'ask' ? PUSH_ON : PUSH_OFF);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (screen !== 'granted' || !push) return;
+    let live = true;
+    void loadPushPrefs().then((p) => live && setPrefs(p));
+    return () => {
+      live = false;
+    };
+  }, [screen, push]);
+
+  async function save(next: PushPrefs) {
+    const before = prefs;
+    setPrefs(next);
+    setFailed(false);
+    try {
+      setPrefs(await savePushPrefs(next, week, locale));
+    } catch {
+      setPrefs(before);
+      setFailed(true);
+    }
+  }
 
   async function activate() {
-    await askNotifyPermission();
+    const answer = await askNotifyPermission();
     setScreen(notifyScreen(readNotifyEnv()));
+    if (answer === 'granted' && push) await save(prefs);
   }
 
   const blocked = screen === 'denied' || screen === 'unsupported';
+  const serverLive = !blocked && push;
+  const serverHint = (hint: string) => (blocked ? t.blockedSwitch : push ? hint : t.pushUnsupported);
+
+  function toggle(kind: PushKind) {
+    const next = { ...prefs, [kind]: !prefs[kind] };
+    if (screen === 'granted') void save(next);
+    else setPrefs(next);
+  }
 
   const switches = (
     <section className="card">
-      <Row label={t.restOver} hint={blocked ? t.blockedSwitch : t.restOverHint} on={restOn} live={!blocked} />
-      <Row label={t.daily} hint={t.dailyHint} on={false} live={false} />
-      <Row label={t.coach} hint={t.coachHint} on={false} live={false} />
-      <Row label={t.weekly} hint={t.weeklyHint} on={false} live={false} />
+      <Row
+        label={t.restOver}
+        hint={blocked ? t.blockedSwitch : t.restOverHint}
+        on={restOn}
+        live={!blocked}
+        onToggle={() => setRestOverOn(!restOn)}
+      />
+      <Row label={t.daily} hint={serverHint(t.dailyHint)} on={prefs.daily} live={serverLive} onToggle={() => toggle('daily')} />
+      <Row label={t.coach} hint={serverHint(t.coachHint)} on={prefs.trainer} live={serverLive} onToggle={() => toggle('trainer')} />
+      <Row label={t.weekly} hint={serverHint(t.weeklyHint)} on={prefs.weekly} live={serverLive} onToggle={() => toggle('weekly')} />
     </section>
   );
+
+  const failure = failed ? (
+    <div className="notice notice-danger" role="alert">
+      <Icon name="alert" size={20} strokeWidth={2} />
+      <div>
+        <p className="notice-title">{t.pushFailedTitle}</p>
+        <p className="notice-body">{t.pushFailedBody}</p>
+      </div>
+    </div>
+  ) : null;
 
   return (
     <div className="min-h-[100dvh]">
@@ -137,6 +204,7 @@ export function Notifications() {
               <p className="body-1 muted mt-3">{t.askBody}</p>
             </div>
             {switches}
+            {failure}
             {screen === 'ask' ? (
               <>
                 <div className="notice">

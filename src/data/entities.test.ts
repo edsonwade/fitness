@@ -75,8 +75,12 @@ readCreates(SQL, createdIn003);
  * service role reads them, and giving either a client schema would imply the app is
  * meant to. `merged_duplicates` is where `009` puts the rows it folds together while
  * re-keying, so that a merge can be answered for rather than only asserted.
+ *
+ * The two push tables of `020` sit outside the sync layer too: `push_sent` is the Edge
+ * Function's alone, and `push_subscriptions` is written through `push_subscribe()` and
+ * `src/features/profile/push.ts`, never through the outbox — it is a device, not a record.
  */
-const SERVER_ONLY = new Set(['migration_errors', 'merged_duplicates']);
+const SERVER_ONLY = new Set(['migration_errors', 'merged_duplicates', 'push_subscriptions', 'push_sent']);
 
 /** The migration that made the plan one plan, checked on its own below. */
 const SQL_009 = MIGRATIONS.find(({ file }) => file.startsWith('009'))!.sql;
