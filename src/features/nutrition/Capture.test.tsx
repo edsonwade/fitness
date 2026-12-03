@@ -84,7 +84,10 @@ describe('Capture — os números na roda, sem − / + (B4)', () => {
     expect(screen.queryByRole('button', { name: /^(Menos|Mais)\b/ })).toBeNull();
     await user.click(screen.getByRole('button', { name: `${t.calories}: 0 kcal` }));
     const wheel = await screen.findByRole('radiogroup', { name: t.calories });
-    await user.click(within(wheel).getByRole('radio', { name: '450kcal' }));
+    // B9: 301 degraus; procurar pelo texto, e não por getByRole com nome, que passa dos 5 s em paralelo.
+    const opt = Array.from(wheel.querySelectorAll<HTMLElement>('[role="radio"]')).find((b) => b.textContent === '450kcal');
+    expect(opt).toBeTruthy();
+    await user.click(opt!);
     await user.click(screen.getByRole('button', { name: copyFor('pt').common.confirm }));
     expect(screen.getByRole('button', { name: `${t.calories}: 450 kcal` })).toBeTruthy();
   });
