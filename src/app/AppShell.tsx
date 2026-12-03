@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router';
 import type { Copy } from '../i18n';
 import { useT } from '../i18n/locale-context';
 import { EventReminders } from '../features/calendar/EventReminders';
+import { PushWeekSync } from '../features/profile/push';
 import { AppBackdrop } from '../ui/AppBackdrop';
 
 /**
@@ -37,6 +38,8 @@ export function AppShell() {
         <BottomNav />
         {/* Os avisos dos eventos do calendário, com a app aberta (B7). Não desenha nada. */}
         <EventReminders />
+        {/* A semana que o aviso das 10:00 lê no servidor, mantida em dia (phase-026 T2). */}
+        <PushWeekSync />
       </div>
     </div>
   );
