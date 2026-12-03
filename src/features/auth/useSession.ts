@@ -1,13 +1,23 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 
 import { supabase } from '../../data/supabase';
+import { clearRecovery, markRecovery, recoveryMark, type Recovery } from './recovery';
 import { shouldForget } from './remember';
 
 export type SessionState = {
   session: Session | null;
   /** True until the first session read resolves, so the gate never flashes. */
   loading: boolean;
+};
+
+/**
+ * O modo recuperação (B3 de .claude/skills/notificacoes-por-email/PLANO.md). Enquanto
+ * `recovery` não for null, o SessionProvider mostra Nova palavra-passe em vez da app.
+ */
+export type RecoveryState = {
+  recovery: Recovery;
+  endRecovery: () => void;
 };
 
 /**
@@ -18,9 +28,10 @@ export type SessionState = {
  * never on a token refresh. Supabase fires `TOKEN_REFRESHED` on a timer, and
  * treating every event as a login is what used to repaint the whole app mid-set.
  */
-export function useSession(): SessionState {
+export function useSession(): SessionState & RecoveryState {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  const [recovery, setRecovery] = useState<Recovery>(recoveryMark);
 
   useEffect(() => {
     let active = true;
@@ -39,8 +50,14 @@ export function useSession(): SessionState {
       setLoading(false);
     });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, next) => {
       if (!active) return;
+      // O link de recuperação cria uma sessão normal; sem isto a app abria sem pedir
+      // a palavra-passe nova.
+      if (event === 'PASSWORD_RECOVERY') {
+        markRecovery('set');
+        setRecovery('set');
+      }
       // A sessão que o getSession acima está a deitar fora não passa por aqui.
       if (next && shouldForget()) return;
       const nextUserId = next?.user.id ?? null;
@@ -63,5 +80,10 @@ export function useSession(): SessionState {
     };
   }, []);
 
-  return { session, loading };
+  const endRecovery = useCallback(() => {
+    clearRecovery();
+    setRecovery(null);
+  }, []);
+
+  return { session, loading, recovery, endRecovery };
 }
