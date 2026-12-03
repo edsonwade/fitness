@@ -130,3 +130,39 @@ Igual ao passo 2: `index.ts` e `due.ts`, os dois com o conteúdo novo. O **Verif
 - O que já foi por e-mail: `select channel, kind, key, sent_at from push_sent order by sent_at desc limit 10;`
 - O cron responde a tempo: `select status_code, timed_out, error_msg from net._http_response order by created desc limit 5;`
   `200` e `timed_out = false`.
+
+---
+
+# Recuperar a palavra-passe: o link vale 10 minutos (T6 · B4/B5)
+
+Skill `notificacoes-por-email`, invoca-se com `/notificacoes-por-email`.
+Plano: `.claude/skills/notificacoes-por-email/PLANO.md`, B4 e B5.
+
+A app fecha a recuperação aos 10 minutos (`RECOVERY_WINDOW_MS` em `src/features/auth/recovery.ts`).
+O servidor tem de dizer o mesmo. Se não disser, o link continua válido durante 1 hora.
+
+## Mais rápido: o script
+
+No teu terminal, com um token de https://supabase.com/dashboard/account/tokens:
+
+    SUPABASE_ACCESS_TOKEN=sbp_... bash supabase/recuperacao-10-min.sh
+
+Faz os passos 9 e 10 e lê outra vez para confirmar. Tem de acabar em `OK: o link vale 10 minutos no servidor.`
+Sem o script, fazem-se à mão:
+
+## 9 · O prazo do link
+
+Authentication › Sign In / Providers › Email › **Email OTP Expiration** = `600`.
+É global: a confirmação de conta e os convites também passam a valer 10 minutos.
+
+## 10 · A frase no e-mail
+
+Authentication › Emails › **Reset Password**: acrescenta, antes ou depois do botão:
+
+    <p>O link vale 10 minutos e só se usa uma vez.</p>
+
+## Ver se ficou bem
+
+- Pede um link e espera 11 minutos antes de clicar. Tem de aparecer "Este link já não é válido".
+- Pede outro, usa-o e clica outra vez no mesmo link. Tem de aparecer "Este link já não é válido".
+- Os 7 testes completos estão em `.claude/skills/notificacoes-por-email/COMO-TESTAR.md`.
