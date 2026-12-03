@@ -77,3 +77,56 @@ Se der erro em `pg_cron` ou `pg_net`: Painel → **Database** → **Extensions**
   `select endpoint, tz, locale, daily, trainer, weekly from push_subscriptions;`
 
 Os testes do ecrã e dos avisos estão em `.claude/skills/phase-026-notificacoes/COMO-TESTAR.md`, secção T2.
+
+---
+
+# Os avisos também por e-mail, e os eventos do calendário (021)
+
+Skill `notificacoes-por-email`, invoca-se com `/notificacoes-por-email`.
+Plano: `.claude/skills/notificacoes-por-email/PLANO.md`, secção T2.
+
+**A ordem conta.** A função nova lê `email_subscriptions` e `push_sent.channel`. Se fizeres o deploy
+antes de correr a 021, o tick dá 500 até a correres.
+
+## 5 · A conta no Resend
+
+1. Cria a conta em https://resend.com, com o e-mail para onde queres receber os avisos.
+   Sem domínio verificado, o Resend só entrega ao e-mail da própria conta Resend. Para os testes chega,
+   desde que seja o mesmo e-mail da tua conta da app.
+2. **API Keys** → **Create API key**, com a permissão *Sending access*. Copia a chave (`re_...`).
+   Só a vês uma vez.
+
+## 6 · A migração 021
+
+Painel → **SQL Editor** → cola o `supabase/021_email_e_eventos.sql` inteiro → **Run**.
+
+- Cria `email_subscriptions` (uma por conta, só o dono lhe chega).
+- Acrescenta `push_subscriptions.events` e `push_sent.channel`. As linhas antigas ficam com `push`.
+- Reagenda o cron com 30 s de timeout, porque os 5 s davam `timed_out`.
+
+As duas consultas do fim têm de dar `rls = true` e `timeout_30s = true`. Pode-se correr outra vez.
+
+## 7 · Os segredos novos da função
+
+Painel → **Edge Functions** → **Secrets**:
+
+| Nome | Valor |
+|---|---|
+| `RESEND_API_KEY` | a chave `re_...` do passo 5. **Nunca vai para o repositório.** |
+| `EMAIL_FROM` | opcional. Sem ele: `Fitness <onboarding@resend.dev>`. Com domínio verificado: `Fitness <avisos@o-teu-dominio>`. |
+| `APP_URL` | a raiz da app publicada, onde o botão "Abrir a app" leva. |
+
+Sem `RESEND_API_KEY` a função não tenta mandar e-mails (fica `no-resend-key` no `?dry=1`). O push continua igual.
+
+## 8 · A função outra vez
+
+Igual ao passo 2: `index.ts` e `due.ts`, os dois com o conteúdo novo. O **Verify JWT** fica desligado.
+
+## Ver se ficou bem
+
+- `?dry=1` (como no passo "A função responde") devolve agora `{"subscriptions": N, "emails": M, "notices": [...]}`.
+  Cada aviso traz `channel`: `push` ou `email`.
+- Depois de ligares **Por e-mail** na app: `select user_id, tz, locale, daily, trainer, weekly, events from email_subscriptions;`
+- O que já foi por e-mail: `select channel, kind, key, sent_at from push_sent order by sent_at desc limit 10;`
+- O cron responde a tempo: `select status_code, timed_out, error_msg from net._http_response order by created desc limit 5;`
+  `200` e `timed_out = false`.

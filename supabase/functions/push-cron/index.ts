@@ -12,13 +12,29 @@
  * Deploy: é ele que o faz, no painel do Supabase — passos em supabase/PUSH-PASSOS.md.
  * Dois ficheiros (index.ts e due.ts), "Verify JWT" desligado.
  * Segredos: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT, CRON_SECRET.
+ *
+ * notificacoes-por-email, T2 (.claude/skills/notificacoes-por-email/PLANO.md): o mesmo
+ * cálculo serve dois canais. As linhas de push_subscriptions são aparelhos (push); as de
+ * email_subscriptions são contas (e-mail pelo Resend, para o endereço da conta). O push_sent
+ * guarda o que já foi por cada canal. Segredos novos: RESEND_API_KEY, EMAIL_FROM, APP_URL.
+ * Sem RESEND_API_KEY o e-mail não se tenta; o push continua igual.
  */
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import webpush from 'npm:web-push@3.6.7';
 
-import { dailyNotice, dueNotices, snoozeDue, type Notice, type Subscription } from './due.ts';
+import {
+  dailyNotice,
+  dueNotices,
+  emailFor,
+  snoozeDue,
+  type CalendarEvent,
+  type Notice,
+  type Subscription,
+} from './due.ts';
 
 type Row = Subscription & { id: string; endpoint: string; p256dh: string; auth: string };
+type EmailRow = Omit<Subscription, 'snooze_until'>;
+type Channel = 'push' | 'email';
 
 const env = (k: string) => Deno.env.get(k) ?? '';
 
@@ -63,18 +79,65 @@ async function send(row: Row, n: Notice): Promise<'sent' | 'gone' | 'failed'> {
   }
 }
 
+const RESEND_FROM_DEFAULT = 'Fitness <onboarding@resend.dev>';
+
+/** O endereço da conta, lido na hora: não se guarda numa tabela nossa. */
+async function accountEmail(userId: string): Promise<string | null> {
+  const { data, error } = await db.auth.admin.getUserById(userId);
+  if (error) {
+    console.error('getUserById failed', userId, error.message);
+    return null;
+  }
+  return data.user?.email ?? null;
+}
+
+async function sendEmail(to: string, sub: EmailRow, n: Notice): Promise<'sent' | 'failed'> {
+  const mail = emailFor(n, sub.locale, env('APP_URL'));
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env('RESEND_API_KEY')}`,
+        'Content-Type': 'application/json',
+        // Um tick repetido não manda o mesmo e-mail duas vezes, mesmo antes do push_sent.
+        'Idempotency-Key': `${sub.user_id}-${n.kind}-${n.key}`,
+      },
+      body: JSON.stringify({
+        from: env('EMAIL_FROM') || RESEND_FROM_DEFAULT,
+        to: [to],
+        subject: mail.subject,
+        html: mail.html,
+        text: mail.text,
+      }),
+    });
+    if (res.ok) return 'sent';
+    console.error('resend failed', res.status, await res.text());
+    return 'failed';
+  } catch (e) {
+    console.error('resend failed', (e as Error).message);
+    return 'failed';
+  }
+}
+
 async function tick(dry: boolean) {
   const now = new Date();
-  const { data: subs, error } = await db.from('push_subscriptions').select('*');
-  if (error) throw error;
-  const rows = (subs ?? []) as Row[];
-  if (!rows.length) return { subscriptions: 0, notices: [] };
+  const [pushSubs, emailSubs] = await Promise.all([
+    db.from('push_subscriptions').select('*'),
+    db.from('email_subscriptions').select('*'),
+  ]);
+  if (pushSubs.error) throw pushSubs.error;
+  if (emailSubs.error) throw emailSubs.error;
+  const rows = (pushSubs.data ?? []) as Row[];
+  const emailRows = (emailSubs.data ?? []) as EmailRow[];
+  if (!rows.length && !emailRows.length) return { subscriptions: 0, emails: 0, notices: [] };
 
-  const users = [...new Set(rows.map((r) => r.user_id))];
+  const users = [...new Set([...rows, ...emailRows].map((r) => r.user_id))];
   const soon = new Date(now.getTime() + 2 * 60 * 60_000).toISOString();
   const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString();
+  // O dia local de qualquer fuso cabe entre ontem e amanhã em UTC.
+  const day = (offset: number) => new Date(now.getTime() + offset * 86_400_000).toISOString().slice(0, 10);
 
-  const [bookings, sessions, sent] = await Promise.all([
+  const [bookings, sessions, sent, events] = await Promise.all([
     db
       .from('trainer_sessions')
       .select('id, user_id, starts_at, trainers(name)')
@@ -82,25 +145,46 @@ async function tick(dry: boolean) {
       .gte('starts_at', now.toISOString())
       .lt('starts_at', soon),
     db.from('sessions').select('user_id, performed_at').in('user_id', users).gte('performed_at', weekAgo),
-    db.from('push_sent').select('user_id, kind, key').in('user_id', users).gte('sent_at', weekAgo),
+    db.from('push_sent').select('user_id, channel, kind, key').in('user_id', users).gte('sent_at', weekAgo),
+    db
+      .from('calendar_events')
+      .select('id, user_id, local_date, local_time, title, note, notify')
+      .in('user_id', users)
+      .eq('notify', true)
+      .gte('local_date', day(-1))
+      .lte('local_date', day(1)),
   ]);
-  for (const r of [bookings, sessions, sent]) if (r.error) throw r.error;
+  for (const r of [bookings, sessions, sent, events]) if (r.error) throw r.error;
 
-  const already = new Set((sent.data ?? []).map((s) => `${s.user_id}|${s.kind}|${s.key}`));
-  const report: { user_id: string; kind: string; key: string; title: string; body: string; result: string }[] = [];
+  const sentKey = (channel: Channel, user: string, n: Notice) => `${channel}|${user}|${n.kind}|${n.key}`;
+  const already = new Set((sent.data ?? []).map((s) => `${s.channel ?? 'push'}|${s.user_id}|${s.kind}|${s.key}`));
+  const report: {
+    channel: Channel;
+    user_id: string;
+    kind: string;
+    key: string;
+    title: string;
+    body: string;
+    result: string;
+  }[] = [];
 
-  for (const row of rows) {
-    const mine = (bookings.data ?? [])
-      .filter((b) => b.user_id === row.user_id)
+  /** O que a conta tem agora: marcações, sessões da semana e eventos. Igual para os dois canais. */
+  const contextOf = (userId: string) => ({
+    bookings: (bookings.data ?? [])
+      .filter((b) => b.user_id === userId)
       .map((b) => ({
         id: b.id as string,
         starts_at: b.starts_at as string,
         trainer_name: ((b.trainers as { name?: string } | null)?.name ?? null) || null,
-      }));
-    const performed = (sessions.data ?? []).filter((s) => s.user_id === row.user_id).map((s) => s.performed_at as string);
+      })),
+    performed: (sessions.data ?? []).filter((s) => s.user_id === userId).map((s) => s.performed_at as string),
+    events: (events.data ?? []).filter((e) => e.user_id === userId) as CalendarEvent[],
+  });
 
-    const notices = dueNotices(row, now, mine, performed).filter(
-      (n) => !already.has(`${row.user_id}|${n.kind}|${n.key}`),
+  for (const row of rows) {
+    const c = contextOf(row.user_id);
+    const notices = dueNotices(row, now, c.bookings, c.performed, c.events).filter(
+      (n) => !already.has(sentKey('push', row.user_id, n)),
     );
 
     // O adiado volta sem passar pelo push_sent: já lá está de propósito, desde a primeira vez.
@@ -109,15 +193,15 @@ async function tick(dry: boolean) {
 
     for (const n of notices) {
       const result = dry ? 'dry' : await send(row, n);
-      report.push({ user_id: row.user_id, kind: n.kind, key: n.key, title: n.title, body: n.body, result });
+      report.push({ channel: 'push', user_id: row.user_id, kind: n.kind, key: n.key, title: n.title, body: n.body, result });
       if (dry) continue;
       if (result === 'gone') {
         await db.from('push_subscriptions').delete().eq('id', row.id);
         break;
       }
       if (result === 'sent' && n !== snoozed) {
-        already.add(`${row.user_id}|${n.kind}|${n.key}`);
-        await db.from('push_sent').upsert({ user_id: row.user_id, kind: n.kind, key: n.key });
+        already.add(sentKey('push', row.user_id, n));
+        await db.from('push_sent').upsert({ user_id: row.user_id, channel: 'push', kind: n.kind, key: n.key });
       }
     }
     if (!dry && snoozeDue(row, now)) {
@@ -125,7 +209,26 @@ async function tick(dry: boolean) {
     }
   }
 
-  return { subscriptions: rows.length, notices: report };
+  // O e-mail: o mesmo cálculo, sem o "Adiar 15 min", que é um botão do push.
+  const canEmail = Boolean(env('RESEND_API_KEY'));
+  for (const row of emailRows) {
+    const c = contextOf(row.user_id);
+    const notices = dueNotices({ ...row, snooze_until: null }, now, c.bookings, c.performed, c.events).filter(
+      (n) => !already.has(sentKey('email', row.user_id, n)),
+    );
+    if (!notices.length) continue;
+    const to = await accountEmail(row.user_id);
+    for (const n of notices) {
+      const result = !to ? 'no-address' : dry ? 'dry' : !canEmail ? 'no-resend-key' : await sendEmail(to, row, n);
+      report.push({ channel: 'email', user_id: row.user_id, kind: n.kind, key: n.key, title: n.title, body: n.body, result });
+      if (result === 'sent') {
+        already.add(sentKey('email', row.user_id, n));
+        await db.from('push_sent').upsert({ user_id: row.user_id, channel: 'email', kind: n.kind, key: n.key });
+      }
+    }
+  }
+
+  return { subscriptions: rows.length, emails: emailRows.length, notices: report };
 }
 
 Deno.serve(async (req) => {

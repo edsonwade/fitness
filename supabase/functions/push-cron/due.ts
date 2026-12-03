@@ -7,6 +7,10 @@
  *
  * O cron corre de 5 em 5 minutos, por isso cada janela tem 5 minutos: um tick cai sempre
  * dentro dela, e só um. O `push_sent` é a segunda rede, para um tick repetido.
+ *
+ * notificacoes-por-email, T2 (.claude/skills/notificacoes-por-email/PLANO.md): os eventos do
+ * Calendário são o 4.º aviso, e `emailFor` faz do mesmo aviso um e-mail. Os dois canais
+ * calculam os avisos aqui, com as mesmas regras; só o envio muda.
  */
 
 export type Locale = 'pt' | 'en' | 'es' | 'fr';
@@ -22,12 +26,24 @@ export type Subscription = {
   daily: boolean;
   trainer: boolean;
   weekly: boolean;
+  /** Eventos do calendário. Uma linha de antes da 021 não tem a coluna: conta como ligado. */
+  events?: boolean;
   snooze_until: string | null;
 };
 
 export type Booking = { id: string; starts_at: string; trainer_name: string | null };
 
-export type NoticeKind = 'daily' | 'trainer' | 'weekly';
+/** Uma linha de `calendar_events` (018): o dia e a hora são os da pessoa, sem fuso. */
+export type CalendarEvent = {
+  id: string;
+  local_date: string;
+  local_time: string | null;
+  title: string;
+  note: string | null;
+  notify?: boolean;
+};
+
+export type NoticeKind = 'daily' | 'trainer' | 'weekly' | 'event';
 
 export type Notice = {
   kind: NoticeKind;
@@ -47,6 +63,8 @@ export const TICK_MIN = 5;
 const DAILY_AT = 10 * 60;
 const WEEKLY_AT = 20 * 60;
 const COACH_LEAD_MIN = 60;
+/** Frame 1 de proto/v2/13-notificacoes.html: "ou às 09:00 se não tiver hora". */
+const EVENT_DEFAULT_AT = 9 * 60;
 
 /** A data, o dia da semana (0 = segunda) e os minutos do dia, no fuso do aparelho. */
 export function localParts(now: Date, tz: string): { date: string; weekday: number; minutes: number } {
@@ -85,6 +103,11 @@ const TEXT = {
     weeklyTitle: 'Resumo da semana',
     weeklyBody: (n: number) =>
       n === 0 ? 'Nenhuma sessão esta semana.' : n === 1 ? '1 sessão esta semana.' : `${n} sessões esta semana.`,
+    eventTitle: (title: string, at: string | null) => (at ? `Hoje às ${at} · ${title}` : `Hoje · ${title}`),
+    eventNote: (note: string) => `A nota que escreveste: "${note}"`,
+    dateLocale: 'pt-PT',
+    open: 'Abrir a app',
+    footer: 'Recebes isto porque ligaste Por e-mail em Perfil › Definições › Notificações. É lá que se desliga, este ou todos.',
   },
   en: {
     dailyTitle: (name: string) => `Training at 10 · ${name}`,
@@ -97,6 +120,11 @@ const TEXT = {
     weeklyTitle: 'Your week',
     weeklyBody: (n: number) =>
       n === 0 ? 'No sessions this week.' : n === 1 ? '1 session this week.' : `${n} sessions this week.`,
+    eventTitle: (title: string, at: string | null) => (at ? `Today at ${at} · ${title}` : `Today · ${title}`),
+    eventNote: (note: string) => `Your note: "${note}"`,
+    dateLocale: 'en-GB',
+    open: 'Open the app',
+    footer: 'You get this because you turned on By email in Profile › Settings › Notifications. That is where you turn it off, this one or all of them.',
   },
   es: {
     dailyTitle: (name: string) => `Entreno a las 10 · ${name}`,
@@ -109,6 +137,11 @@ const TEXT = {
     weeklyTitle: 'Resumen de la semana',
     weeklyBody: (n: number) =>
       n === 0 ? 'Ninguna sesión esta semana.' : n === 1 ? '1 sesión esta semana.' : `${n} sesiones esta semana.`,
+    eventTitle: (title: string, at: string | null) => (at ? `Hoy a las ${at} · ${title}` : `Hoy · ${title}`),
+    eventNote: (note: string) => `Tu nota: "${note}"`,
+    dateLocale: 'es-ES',
+    open: 'Abrir la app',
+    footer: 'Recibes esto porque activaste Por correo en Perfil › Ajustes › Notificaciones. Ahí se desactiva, este o todos.',
   },
   fr: {
     dailyTitle: (name: string) => `Entraînement à 10 h · ${name}`,
@@ -121,12 +154,43 @@ const TEXT = {
     weeklyTitle: 'Résumé de la semaine',
     weeklyBody: (n: number) =>
       n === 0 ? 'Aucune séance cette semaine.' : n === 1 ? '1 séance cette semaine.' : `${n} séances cette semaine.`,
+    eventTitle: (title: string, at: string | null) => (at ? `Aujourd'hui à ${at} · ${title}` : `Aujourd'hui · ${title}`),
+    eventNote: (note: string) => `Ta note : « ${note} »`,
+    dateLocale: 'fr-FR',
+    open: "Ouvrir l'app",
+    footer: 'Tu reçois ceci parce que tu as activé Par e-mail dans Profil › Réglages › Notifications. C’est là qu’on le désactive, celui-ci ou tous.',
   },
 } as const;
 
 function hhmm(iso: string, tz: string): string {
   const m = localParts(new Date(iso), tz).minutes;
   return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+/** "Quinta-feira, 3 de dezembro", a partir de um AAAA-MM-DD, sem passar por fuso nenhum. */
+function longDate(date: string, locale: string): string {
+  const d = new Date(`${date}T12:00:00Z`);
+  const s = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' }).format(d);
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function minutesOf(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+/** O aviso de um evento, no dia dele. A chave leva a data: mudar o evento de dia volta a avisar. */
+export function eventNotice(ev: CalendarEvent, locale: Locale): Notice {
+  const t = TEXT[locale] ?? TEXT.pt;
+  const date = `${longDate(ev.local_date, t.dateLocale)}.`;
+  const note = ev.note?.trim();
+  return {
+    kind: 'event',
+    key: `${ev.id}@${ev.local_date}`,
+    title: t.eventTitle(ev.title, ev.local_time),
+    body: note ? `${date} ${t.eventNote(note)}` : date,
+    url: `calendario?dia=${ev.local_date}`,
+  };
 }
 
 /** O Treino do dia de hoje, ou null num dia de descanso ou sem semana guardada. */
@@ -166,6 +230,7 @@ export function dueNotices(
   now: Date,
   bookings: Booking[],
   sessionsThisWeek: string[],
+  events: CalendarEvent[] = [],
 ): Notice[] {
   const out: Notice[] = [];
   const { date, weekday, minutes } = localParts(now, sub.tz);
@@ -201,10 +266,50 @@ export function dueNotices(
     out.push({ kind: 'weekly', key: date, title: t.weeklyTitle, body: t.weeklyBody(n), url: 'progresso' });
   }
 
+  if (sub.events !== false) {
+    for (const ev of events) {
+      if (ev.notify === false || ev.local_date !== date) continue;
+      const at = ev.local_time ? minutesOf(ev.local_time) : EVENT_DEFAULT_AT;
+      if (inWindow(minutes, at)) out.push(eventNotice(ev, sub.locale));
+    }
+  }
+
   return out;
 }
 
 /** O "Adiar 15 min" chegou à hora: o primeiro tick depois dela volta a mandar o Treino do dia. */
 export function snoozeDue(sub: Subscription, now: Date): boolean {
   return sub.snooze_until !== null && Date.parse(sub.snooze_until) <= now.getTime() + 60_000;
+}
+
+const esc = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** O volt de proto/v2/tokens.css: um e-mail não lê variáveis CSS. */
+const ACCENT = '#d2f53c';
+const ACCENT_INK = '#0a0a0b';
+
+/**
+ * O mesmo aviso, como e-mail — frame 6 de proto/v2/13-notificacoes.html. O assunto é o
+ * título, para se ler sem abrir; por dentro, o texto do push e um só botão, "Abrir a app".
+ * `appUrl` é a raiz da app publicada (o segredo APP_URL).
+ */
+export function emailFor(n: Notice, locale: Locale, appUrl: string): { subject: string; html: string; text: string } {
+  const t = TEXT[locale] ?? TEXT.pt;
+  const href = `${appUrl.replace(/\/+$/, '')}/${n.url}`;
+  const html = `<!DOCTYPE html>
+<html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(n.title)}</title></head>
+<body style="margin:0;padding:24px 16px;background:#f4f4f5;color:#18181b;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;margin:0 auto">
+<tr><td style="background:#fff;border:1px solid #e4e4e7;border-radius:16px;overflow:hidden">
+<div style="background:#0f1115;color:#fff;padding:16px 20px;font-weight:700;letter-spacing:.02em">Fitness</div>
+<div style="padding:20px">
+<p style="font-family:Anton,Impact,sans-serif;font-size:26px;line-height:1.1;margin:0;text-transform:uppercase">${esc(n.title)}</p>
+${n.body ? `<p style="font-size:15px;line-height:1.5;color:#3f3f46;margin:12px 0 0">${esc(n.body)}</p>` : ''}
+<a href="${esc(href)}" style="display:block;text-align:center;margin-top:20px;padding:14px 18px;border-radius:999px;background:${ACCENT};color:${ACCENT_INK};font-weight:700;text-decoration:none">${esc(t.open)}</a>
+</div></td></tr>
+<tr><td style="font-size:12px;line-height:1.5;color:#71717a;padding:16px 8px 0">${esc(t.footer)}</td></tr>
+</table></body></html>`;
+  const text = [n.title, n.body, `${t.open}: ${href}`, '', t.footer].filter((l) => l !== undefined).join('\n');
+  return { subject: n.title, html, text };
 }

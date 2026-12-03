@@ -79,8 +79,16 @@ readCreates(SQL, createdIn003);
  * The two push tables of `020` sit outside the sync layer too: `push_sent` is the Edge
  * Function's alone, and `push_subscriptions` is written through `push_subscribe()` and
  * `src/features/profile/push.ts`, never through the outbox — it is a device, not a record.
+ * `email_subscriptions` (`021`) is the same switch for the e-mail channel, one per account,
+ * and is written the same way.
  */
-const SERVER_ONLY = new Set(['migration_errors', 'merged_duplicates', 'push_subscriptions', 'push_sent']);
+const SERVER_ONLY = new Set([
+  'migration_errors',
+  'merged_duplicates',
+  'push_subscriptions',
+  'push_sent',
+  'email_subscriptions',
+]);
 
 /** The migration that made the plan one plan, checked on its own below. */
 const SQL_009 = MIGRATIONS.find(({ file }) => file.startsWith('009'))!.sql;
@@ -242,6 +250,20 @@ describe('the migrations against the client entities', () => {
     // resolver both assume that; a migration that relaxed the constraint without
     // telling them would put another account's row on a day it does not belong to.
     expect(withoutComments(SQL_009)).toMatch(/check\s*\(user_id is null\)/);
+  });
+
+  it('keeps the e-mail channel of 021 to its owner, one send per channel, and the cron at 30 s', () => {
+    // notificacoes-por-email, T2. The e-mail switch is read by the Edge Function with the
+    // service role and written by the app under RLS; push_sent must key by channel, or the
+    // first channel to send a notice would silence the other; and B2 is the 5 s default.
+    const sql = withoutComments(MIGRATIONS.find(({ file }) => file.startsWith('021'))!.sql);
+    expect(sql).toMatch(/alter table public\.email_subscriptions enable row level security/);
+    expect(sql).toMatch(/create policy email_subscriptions_own[\s\S]*?using \(user_id = auth\.uid\(\)\) with check \(user_id = auth\.uid\(\)\)/);
+    expect(sql).toMatch(/push_sent_pkey primary key \(user_id, channel, kind, key\)/);
+    expect(sql).toMatch(/kind in \('daily', 'trainer', 'weekly', 'event'\)/);
+    expect(sql).toMatch(/timeout_milliseconds := 30000/);
+    expect(parsed.get('push_subscriptions')!.has('events')).toBe(true);
+    expect(parsed.get('email_subscriptions')!.has('events')).toBe(true);
   });
 
   it('never touches user_state', () => {
