@@ -76,7 +76,7 @@ export const pt = {
 
     createdTitle: 'Conta criada',
     createdBody: 'Confirma o email e depois entra aqui.',
-    resetSent: 'Enviámos um link de recuperação para o teu email.',
+    resetSent: 'Enviámos um link de recuperação para o teu email. O link vale 10 minutos e só se usa uma vez.',
     resetNeedEmail: 'Escreve o teu email primeiro.',
     newPwTitle: "Nova palavra-passe",
     newPwLead: "Escolhe uma palavra-passe nova para",
@@ -87,7 +87,7 @@ export const pt = {
     newPwDone: "Palavra-passe alterada.",
     errSamePassword: "Escolhe uma palavra-passe diferente da antiga.",
     linkExpiredTitle: "Este link já não é válido",
-    linkExpiredBody: "O link de recuperação expirou ou já foi usado. Pede outro em \"Esqueci-me da palavra-passe\".",
+    linkExpiredBody: "O link de recuperação expirou ou já foi usado. O link vale 10 minutos e só se usa uma vez. Pede outro em \"Esqueci-me da palavra-passe\".",
     linkExpiredAction: "Pedir outro link",
   },
 
