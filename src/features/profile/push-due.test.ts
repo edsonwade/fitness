@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   dueNotices,
+  emailFor,
   localParts,
   snoozeDue,
+  type CalendarEvent,
   type Subscription,
   type WeekDay,
 } from '../../../supabase/functions/push-cron/due';
@@ -34,6 +36,7 @@ const sub = (over: Partial<Subscription> = {}): Subscription => ({
   daily: true,
   trainer: true,
   weekly: true,
+  events: true,
   snooze_until: null,
   ...over,
 });
@@ -128,5 +131,98 @@ describe('Resumo de domingo', () => {
     expect(dueNotices(sub(), at('2026-10-18T19:00:00Z'), [], [])[0].body).toBe('Nenhuma sessão esta semana.');
     expect(dueNotices(sub(), at('2026-10-17T19:00:00Z'), [], [])).toEqual([]);
     expect(dueNotices(sub({ weekly: false }), at('2026-10-18T19:00:00Z'), [], [])).toEqual([]);
+  });
+});
+
+/*
+ * notificacoes-por-email, T2 — .claude/skills/notificacoes-por-email/PLANO.md (B1).
+ * Ele, 2026-12-03: "tudo que é evento criado ou marcado pelos usuários e os treinadores,
+ * como está para o telefone". Os eventos do Calendário passam a ser o 4.º aviso do servidor.
+ * Hora no frame 1 de proto/v2/13-notificacoes.html: "À hora do evento, ou às 09:00 se não tiver hora".
+ */
+describe('Eventos do calendário', () => {
+  // 2026-12-03 é quinta-feira; em dezembro Lisboa está em UTC+0.
+  const ev = (over: Partial<CalendarEvent> = {}): CalendarEvent => ({
+    id: 'e1',
+    local_date: '2026-12-03',
+    local_time: '18:30',
+    title: 'Fisioterapia',
+    note: 'Levar a faixa elástica.',
+    ...over,
+  });
+
+  it('à hora do evento, com o título e o texto do frame 6', () => {
+    const [n] = dueNotices(sub(), at('2026-12-03T18:30:00Z'), [], [], [ev()]);
+    expect(n).toMatchObject({
+      kind: 'event',
+      key: 'e1@2026-12-03',
+      title: 'Hoje às 18:30 · Fisioterapia',
+      body: 'Quinta-feira, 3 de dezembro. A nota que escreveste: "Levar a faixa elástica."',
+      url: 'calendario?dia=2026-12-03',
+    });
+  });
+
+  it('só num tick: o anterior e o seguinte não mandam', () => {
+    expect(dueNotices(sub(), at('2026-12-03T18:25:00Z'), [], [], [ev()])).toEqual([]);
+    expect(dueNotices(sub(), at('2026-12-03T18:35:00Z'), [], [], [ev()])).toEqual([]);
+  });
+
+  it('sem hora, às 09:00 locais; sem nota, só a data', () => {
+    const [n] = dueNotices(sub(), at('2026-12-03T09:00:00Z'), [], [], [ev({ local_time: null, note: null })]);
+    expect(n.title).toBe('Hoje · Fisioterapia');
+    expect(n.body).toBe('Quinta-feira, 3 de dezembro.');
+  });
+
+  it('noutro dia, desligado na conta ou no evento, não manda', () => {
+    expect(dueNotices(sub(), at('2026-12-03T18:30:00Z'), [], [], [ev({ local_date: '2026-12-04' })])).toEqual([]);
+    expect(dueNotices(sub({ events: false }), at('2026-12-03T18:30:00Z'), [], [], [ev()])).toEqual([]);
+    expect(dueNotices(sub(), at('2026-12-03T18:30:00Z'), [], [], [ev({ notify: false })])).toEqual([]);
+  });
+
+  it('a hora é a do fuso do aparelho', () => {
+    // 18:30 em São Paulo (UTC-3) são 21:30 UTC.
+    expect(dueNotices(sub({ tz: 'America/Sao_Paulo' }), at('2026-12-03T21:30:00Z'), [], [], [ev()])).toHaveLength(1);
+    expect(dueNotices(sub({ tz: 'America/Sao_Paulo' }), at('2026-12-03T18:30:00Z'), [], [], [ev()])).toEqual([]);
+  });
+
+  it('nas outras línguas', () => {
+    const t = (locale: Subscription['locale']) =>
+      dueNotices(sub({ locale }), at('2026-12-03T18:30:00Z'), [], [], [ev()])[0];
+    expect(t('en').title).toBe('Today at 18:30 · Fisioterapia');
+    // A vírgula depois do dia da semana muda com a versão do ICU (Node e Deno não têm a mesma).
+    expect(t('en').body).toMatch(/^Thursday,? 3 December\. Your note: "Levar a faixa elástica\."$/);
+    expect(t('es').title).toBe('Hoy a las 18:30 · Fisioterapia');
+    expect(t('fr').title).toBe("Aujourd'hui à 18:30 · Fisioterapia");
+  });
+
+  it('uma conta antiga, sem a coluna events, recebe os eventos', () => {
+    const old = sub();
+    delete (old as Partial<Subscription>).events;
+    expect(dueNotices(old, at('2026-12-03T18:30:00Z'), [], [], [ev()])).toHaveLength(1);
+  });
+});
+
+describe('o e-mail de um aviso', () => {
+  const notice = dueNotices(sub(), at('2026-12-03T18:30:00Z'), [], [], [
+    { id: 'e1', local_date: '2026-12-03', local_time: '18:30', title: 'Fisio <b>', note: null },
+  ])[0];
+
+  it('o assunto é o título do aviso; o botão leva ao dia do evento', () => {
+    const m = emailFor(notice, 'pt', 'https://app.exemplo.pt/');
+    expect(m.subject).toBe('Hoje às 18:30 · Fisio <b>');
+    expect(m.html).toContain('href="https://app.exemplo.pt/calendario?dia=2026-12-03"');
+    expect(m.html).toContain('Abrir a app');
+    expect(m.text).toContain('https://app.exemplo.pt/calendario?dia=2026-12-03');
+  });
+
+  it('escapa o que a pessoa escreveu', () => {
+    const m = emailFor(notice, 'pt', 'https://app.exemplo.pt');
+    expect(m.html).toContain('Fisio &lt;b&gt;');
+    expect(m.html).not.toContain('Fisio <b>');
+  });
+
+  it('diz porque o recebes e onde se desliga, na língua da conta', () => {
+    expect(emailFor(notice, 'pt', 'https://a').text).toContain('Perfil › Definições › Notificações');
+    expect(emailFor(notice, 'en', 'https://a').html).toContain('Open the app');
   });
 });
