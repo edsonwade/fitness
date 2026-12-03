@@ -8,7 +8,7 @@ import { copyFor } from '../../i18n';
 import { RestTimer } from '../train/RestTimer';
 import { notifyScreen, restOverOn, setRestOverOn, shouldNotifyRestOver } from './notifications';
 import { Notifications } from './Notifications';
-import { loadPushPrefs, PUSH_ON, pushSupported, savePushPrefs } from './push';
+import { accountEmail, loadEmailPrefs, loadPushPrefs, PUSH_ON, pushSupported, saveEmailPrefs, savePushPrefs } from './push';
 
 // O Web Push e a base ficam de fora: aqui testa-se o ecrã. O servidor tem os seus testes
 // em push-due.test.ts.
@@ -19,6 +19,9 @@ vi.mock('./push', async (importOriginal) => {
     pushSupported: vi.fn(() => true),
     loadPushPrefs: vi.fn(async () => real.PUSH_ON),
     savePushPrefs: vi.fn(async (p: unknown) => p),
+    loadEmailPrefs: vi.fn(async () => null),
+    saveEmailPrefs: vi.fn(async (p: unknown) => p),
+    accountEmail: vi.fn(async () => 'ana@exemplo.pt'),
     usePushWeek: () => [],
   };
 });
@@ -48,6 +51,9 @@ beforeEach(() => {
   vi.mocked(pushSupported).mockReturnValue(true);
   vi.mocked(loadPushPrefs).mockResolvedValue(PUSH_ON);
   vi.mocked(savePushPrefs).mockClear().mockImplementation(async (p) => p);
+  vi.mocked(loadEmailPrefs).mockResolvedValue(null);
+  vi.mocked(saveEmailPrefs).mockClear().mockImplementation(async (p) => p);
+  vi.mocked(accountEmail).mockResolvedValue('ana@exemplo.pt');
   localStorage.clear();
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as never;
   hidden(false);
@@ -85,7 +91,7 @@ describe('o ecrã Notificações', () => {
     const N = permission('default');
     mount();
     expect(N.requestPermission).not.toHaveBeenCalled();
-    for (const name of [t.daily, t.coach, t.weekly]) {
+    for (const name of [t.daily, t.coach, t.events, t.weekly]) {
       const sw = screen.getByRole('switch', { name }) as HTMLButtonElement;
       expect(sw.disabled).toBe(false);
       expect(sw.getAttribute('aria-checked')).toBe('true');
@@ -112,7 +118,7 @@ describe('o ecrã Notificações', () => {
 
   it('ligadas: lê o que está gravado e cada toque grava logo', async () => {
     permission('granted');
-    vi.mocked(loadPushPrefs).mockResolvedValue({ daily: true, trainer: false, weekly: true });
+    vi.mocked(loadPushPrefs).mockResolvedValue({ daily: true, trainer: false, weekly: true, events: true });
     await act(async () => {
       mount();
     });
@@ -120,7 +126,8 @@ describe('o ecrã Notificações', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('switch', { name: t.daily }));
     });
-    expect(savePushPrefs).toHaveBeenCalledWith({ daily: false, trainer: false, weekly: true }, [], 'pt');
+    expect(savePushPrefs).toHaveBeenCalledWith({ daily: false, trainer: false, weekly: true, events: true }, [], 'pt');
+    expect(saveEmailPrefs).not.toHaveBeenCalled();
     expect(screen.getByRole('switch', { name: t.daily }).getAttribute('aria-checked')).toBe('false');
   });
 
@@ -137,16 +144,77 @@ describe('o ecrã Notificações', () => {
     expect(screen.getByText(t.pushFailedTitle)).toBeTruthy();
   });
 
-  it('browser sem Web Push: os três ficam desligados e dizem porquê', async () => {
+  it('browser sem Web Push e sem e-mail ligado: o telemóvel diz porquê e os avisos esperam por um canal', async () => {
     permission('granted');
     vi.mocked(pushSupported).mockReturnValue(false);
     await act(async () => {
       mount();
     });
-    for (const name of [t.daily, t.coach, t.weekly]) {
+    expect((screen.getByRole('switch', { name: t.pushChannel }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(t.pushUnsupported)).toBeTruthy();
+    for (const name of [t.daily, t.coach, t.events, t.weekly]) {
       expect((screen.getByRole('switch', { name }) as HTMLButtonElement).disabled).toBe(true);
     }
-    expect(screen.getAllByText(t.pushUnsupported)).toHaveLength(3);
+    expect(screen.getAllByText(t.noChannel)).toHaveLength(4);
+  });
+
+  it('frame 5: recusada no browser, o e-mail liga-se com o endereço da conta e os avisos voltam a mexer', async () => {
+    permission('denied');
+    await act(async () => {
+      mount();
+    });
+    expect(screen.getByText('ana@exemplo.pt')).toBeTruthy();
+    expect((screen.getByRole('switch', { name: t.pushChannel }) as HTMLButtonElement).disabled).toBe(true);
+    const email = screen.getByRole('switch', { name: t.emailChannel }) as HTMLButtonElement;
+    expect(email.disabled).toBe(false);
+    expect(email.getAttribute('aria-checked')).toBe('false');
+    await act(async () => {
+      fireEvent.click(email);
+    });
+    expect(saveEmailPrefs).toHaveBeenCalledWith(PUSH_ON, [], 'pt');
+    expect(email.getAttribute('aria-checked')).toBe('true');
+    for (const name of [t.daily, t.coach, t.events, t.weekly]) {
+      const sw = screen.getByRole('switch', { name }) as HTMLButtonElement;
+      expect(sw.disabled).toBe(false);
+      expect(sw.getAttribute('aria-checked')).toBe('true');
+    }
+    // "Descanso acabou" é só no telemóvel.
+    expect((screen.getByRole('switch', { name: t.restOver }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch', { name: t.events }));
+    });
+    expect(saveEmailPrefs).toHaveBeenLastCalledWith({ ...PUSH_ON, events: false }, [], 'pt');
+    expect(savePushPrefs).not.toHaveBeenCalled();
+  });
+
+  it('com os dois canais ligados, um toque grava nos dois; desligar o e-mail não desliga o telemóvel', async () => {
+    permission('granted');
+    vi.mocked(loadEmailPrefs).mockResolvedValue(PUSH_ON);
+    await act(async () => {
+      mount();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch', { name: t.weekly }));
+    });
+    expect(savePushPrefs).toHaveBeenLastCalledWith({ ...PUSH_ON, weekly: false }, [], 'pt');
+    expect(saveEmailPrefs).toHaveBeenLastCalledWith({ ...PUSH_ON, weekly: false }, [], 'pt');
+    vi.mocked(savePushPrefs).mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch', { name: t.emailChannel }));
+    });
+    expect(saveEmailPrefs).toHaveBeenLastCalledWith(null, [], 'pt');
+    expect(savePushPrefs).not.toHaveBeenCalled();
+    expect(screen.getByRole('switch', { name: t.pushChannel }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('switch', { name: t.daily }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('sem sessão, o e-mail não se liga', async () => {
+    permission('denied');
+    vi.mocked(accountEmail).mockResolvedValue(null);
+    await act(async () => {
+      mount();
+    });
+    expect((screen.getByRole('switch', { name: t.emailChannel }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('o interruptor do descanso liga e desliga, e fica guardado', async () => {
@@ -160,13 +228,15 @@ describe('o ecrã Notificações', () => {
     expect(screen.getByText(t.onTitle)).toBeTruthy();
   });
 
-  it('frame 3: recusada, sem botão Ativar, com os passos e tudo desligado', () => {
+  it('frame 3: recusada, sem botão Ativar, com os passos e tudo desligado', async () => {
     permission('denied');
-    mount();
+    await act(async () => {
+      mount();
+    });
     expect(screen.getByText(t.blockedTitle)).toBeTruthy();
     expect(screen.getByText(t.how4)).toBeTruthy();
     expect(screen.queryByRole('button', { name: t.activate })).toBeNull();
-    for (const name of [t.restOver, t.daily, t.coach, t.weekly]) {
+    for (const name of [t.restOver, t.daily, t.coach, t.events, t.weekly]) {
       const sw = screen.getByRole('switch', { name }) as HTMLButtonElement;
       expect(sw.disabled).toBe(true);
       expect(sw.getAttribute('aria-checked')).toBe('false');

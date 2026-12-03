@@ -19,6 +19,17 @@ export function daysInMonth(year: number, month: number): number {
   return new Date(year, month, 0).getDate();
 }
 
+/**
+ * O dia de `calendario?dia=AAAA-MM-DD`, para onde leva o botão "Abrir a app" do e-mail de
+ * um evento (notificacoes-por-email, T3). Só uma data que existe; o resto é `null`.
+ */
+export function dayFromQuery(value: string | null): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? '');
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= daysInMonth(y, mo) ? value : null;
+}
+
 /** Segunda = 0 … Domingo = 6. */
 export function weekdayIndex(date: string): number {
   const [y, m, d] = date.split('-').map(Number);

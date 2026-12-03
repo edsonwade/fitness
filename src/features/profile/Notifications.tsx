@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 
 import { useLocale } from '../../i18n/locale-context';
@@ -6,7 +6,20 @@ import { Icon } from '../../ui/Icon';
 import { ThemeToggle } from '../../ui/ThemeToggle';
 import { askNotifyPermission } from '../calendar/notify';
 import { notifyScreen, readNotifyEnv, setRestOverOn, useRestOverOn, type NotifyScreen } from './notifications';
-import { loadPushPrefs, PUSH_OFF, PUSH_ON, pushSupported, savePushPrefs, usePushWeek, type PushKind, type PushPrefs } from './push';
+import {
+  accountEmail,
+  anyOn,
+  loadEmailPrefs,
+  loadPushPrefs,
+  PUSH_OFF,
+  PUSH_ON,
+  pushSupported,
+  saveEmailPrefs,
+  savePushPrefs,
+  usePushWeek,
+  type PushKind,
+  type PushPrefs,
+} from './push';
 
 /**
  * O ecrã Notificações — skill phase-026-notificacoes, `proto/v2/13-notificacoes.html`:
@@ -16,6 +29,11 @@ import { loadPushPrefs, PUSH_OFF, PUSH_ON, pushSupported, savePushPrefs, usePush
  * O "Descanso acabou" é local. Os outros três chegam com a app fechada, por Web Push e
  * pela Edge Function push-cron (T2, ordem dele de 2026-10-17); antes de ativar, os
  * interruptores escolhem o que o "Ativar" vai ligar.
+ *
+ * notificacoes-por-email, T3 (frame 5): dois canais, "No telemóvel" e "Por e-mail" (o
+ * endereço da conta), com os mesmos quatro avisos do servidor, Eventos do calendário
+ * incluído. Basta um canal ligado para os avisos mexerem; cada toque grava em cada canal
+ * ligado. O "Descanso acabou" é só no telemóvel.
  */
 /** Um interruptor do frame 1. `live` falso: desligado e inerte (bloqueado pelo browser). */
 function Row({
@@ -26,7 +44,7 @@ function Row({
   onToggle,
 }: {
   label: string;
-  hint: string;
+  hint: ReactNode;
   on: boolean;
   live: boolean;
   onToggle: () => void;
@@ -58,28 +76,51 @@ export function Notifications() {
   const restOn = useRestOverOn();
   const week = usePushWeek();
   const push = pushSupported();
-  // Antes de ativar é o que o "Ativar" vai ligar (os três, como o frame 1); depois é o que
-  // está gravado para este aparelho.
-  const [prefs, setPrefs] = useState<PushPrefs>(screen === 'ask' ? PUSH_ON : PUSH_OFF);
+  // Antes de ativar é o que o "Ativar" vai ligar (os quatro, como o frame 1); depois é o
+  // que está gravado no canal ligado.
+  const [prefs, setPrefs] = useState<PushPrefs>(PUSH_ON);
+  const [pushOn, setPushOn] = useState(false);
+  const [emailOn, setEmailOn] = useState(false);
+  const [email, setEmail] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (screen !== 'granted' || !push) return;
     let live = true;
-    void loadPushPrefs().then((p) => live && setPrefs(p));
+    void (async () => {
+      const [address, mail, device] = await Promise.all([
+        accountEmail(),
+        loadEmailPrefs(),
+        screen === 'granted' && push ? loadPushPrefs() : Promise.resolve(null),
+      ]);
+      if (!live) return;
+      setEmail(address);
+      setEmailOn(!!mail);
+      setPushOn(!!device);
+      const saved = device ?? mail;
+      if (saved) setPrefs(saved);
+    })();
     return () => {
       live = false;
     };
   }, [screen, push]);
 
-  async function save(next: PushPrefs) {
-    const before = prefs;
+  /** Grava `next` em cada canal ligado; se algum falha, volta tudo atrás e diz porquê. */
+  async function save(next: PushPrefs, channels: { push: boolean; email: boolean }) {
+    const before = { prefs, pushOn, emailOn };
     setPrefs(next);
+    setPushOn(channels.push);
+    setEmailOn(channels.email);
     setFailed(false);
     try {
-      setPrefs(await savePushPrefs(next, week, locale));
+      const device = channels.push ? await savePushPrefs(next, week, locale) : null;
+      const mail = channels.email ? await saveEmailPrefs(next, week, locale) : null;
+      setPushOn(!!device && anyOn(device));
+      setEmailOn(!!mail);
+      setPrefs(device ?? mail ?? next);
     } catch {
-      setPrefs(before);
+      setPrefs(before.prefs);
+      setPushOn(before.pushOn);
+      setEmailOn(before.emailOn);
       setFailed(true);
     }
   }
@@ -87,32 +128,108 @@ export function Notifications() {
   async function activate() {
     const answer = await askNotifyPermission();
     setScreen(notifyScreen(readNotifyEnv()));
-    if (answer === 'granted' && push) await save(prefs);
+    if (answer === 'granted' && push) await save(prefs, { push: true, email: false });
+  }
+
+  /** Desliga um canal sem tocar no outro. */
+  async function channelOff(which: 'push' | 'email') {
+    setFailed(false);
+    try {
+      if (which === 'push') {
+        await savePushPrefs(PUSH_OFF, week, locale);
+        setPushOn(false);
+      } else {
+        await saveEmailPrefs(null, week, locale);
+        setEmailOn(false);
+      }
+    } catch {
+      setFailed(true);
+    }
+  }
+
+  function toggleChannel(which: 'push' | 'email') {
+    const on = which === 'push' ? pushOn : emailOn;
+    if (on) return void channelOff(which);
+    const next = anyOn(prefs) ? prefs : PUSH_ON;
+    void save(next, { push: which === 'push', email: which === 'email' });
   }
 
   const blocked = screen === 'denied' || screen === 'unsupported';
-  const serverLive = !blocked && push;
-  const serverHint = (hint: string) => (blocked ? t.blockedSwitch : push ? hint : t.pushUnsupported);
+  const asking = screen === 'ask';
+  const pushLive = !blocked && push;
+  const oneChannel = pushOn || emailOn;
+  const serverLive = asking ? pushLive : oneChannel;
+  const serverHint = (hint: string) => (asking ? (push ? hint : t.pushUnsupported) : oneChannel ? hint : t.noChannel);
 
   function toggle(kind: PushKind) {
     const next = { ...prefs, [kind]: !prefs[kind] };
-    if (screen === 'granted') void save(next);
-    else setPrefs(next);
+    if (asking) setPrefs(next);
+    else void save(next, { push: pushOn, email: emailOn });
   }
 
-  const switches = (
+  const server = (kind: PushKind, label: string, hint: string) => (
+    <Row label={label} hint={serverHint(hint)} on={prefs[kind]} live={serverLive} onToggle={() => toggle(kind)} />
+  );
+  const rest = (
+    <Row
+      label={t.restOver}
+      hint={asking ? t.restOverHint : blocked ? t.restOverPhoneBlocked : t.restOverPhone}
+      on={restOn}
+      live={!blocked}
+      onToggle={() => setRestOverOn(!restOn)}
+    />
+  );
+
+  // Frame 1: uma só lista, a do pedido. Frames 3 e 5 e já ligadas: os canais em cima.
+  const switches = asking ? (
     <section className="card">
-      <Row
-        label={t.restOver}
-        hint={blocked ? t.blockedSwitch : t.restOverHint}
-        on={restOn}
-        live={!blocked}
-        onToggle={() => setRestOverOn(!restOn)}
-      />
-      <Row label={t.daily} hint={serverHint(t.dailyHint)} on={prefs.daily} live={serverLive} onToggle={() => toggle('daily')} />
-      <Row label={t.coach} hint={serverHint(t.coachHint)} on={prefs.trainer} live={serverLive} onToggle={() => toggle('trainer')} />
-      <Row label={t.weekly} hint={serverHint(t.weeklyHint)} on={prefs.weekly} live={serverLive} onToggle={() => toggle('weekly')} />
+      {server('daily', t.daily, t.dailyHint)}
+      {rest}
+      {server('trainer', t.coach, t.coachHint)}
+      {server('events', t.events, t.eventsHint)}
+      {server('weekly', t.weekly, t.weeklyHint)}
     </section>
+  ) : (
+    <>
+      <section className="card">
+        <p className="label">{t.channelsTitle}</p>
+        <div style={{ marginTop: 'var(--sp-3)' }}>
+          <Row
+            label={t.pushChannel}
+            hint={blocked ? t.pushChannelBlocked : push ? t.pushChannelHint : t.pushUnsupported}
+            on={pushOn}
+            live={pushLive}
+            onToggle={() => toggleChannel('push')}
+          />
+          <Row
+            label={t.emailChannel}
+            hint={
+              email ? (
+                <>
+                  {t.emailChannelTo} <strong>{email}</strong>
+                  {t.emailChannelSuffix}
+                </>
+              ) : (
+                t.emailNoAccount
+              )
+            }
+            on={emailOn}
+            live={!!email}
+            onToggle={() => toggleChannel('email')}
+          />
+        </div>
+      </section>
+      <section className="card">
+        <p className="label">{t.whatTitle}</p>
+        <div style={{ marginTop: 'var(--sp-3)' }}>
+          {server('daily', t.daily, t.dailyHint)}
+          {server('trainer', t.coach, t.coachHint)}
+          {server('events', t.events, t.eventsHint)}
+          {server('weekly', t.weekly, t.weeklyHint)}
+          {rest}
+        </div>
+      </section>
+    </>
   );
 
   const failure = failed ? (
@@ -189,6 +306,7 @@ export function Notifications() {
               </section>
             ) : null}
             {switches}
+            {failure}
             <div className="notice">
               <Icon name="info" size={20} strokeWidth={2} />
               <div>
@@ -225,10 +343,10 @@ export function Notifications() {
               </>
             ) : (
               <div className="notice">
-                <Icon name="check" size={20} strokeWidth={2} />
+                <Icon name={pushOn && !emailOn ? 'check' : 'info'} size={20} strokeWidth={2} />
                 <div>
-                  <p className="notice-title">{t.onTitle}</p>
-                  <p className="notice-body">{t.onBody}</p>
+                  <p className="notice-title">{pushOn && !emailOn ? t.onTitle : t.bothTitle}</p>
+                  <p className="notice-body">{pushOn && !emailOn ? t.onBody : t.bothBody}</p>
                 </div>
               </div>
             )}

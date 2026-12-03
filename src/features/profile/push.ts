@@ -19,11 +19,19 @@ import type { WeekDay } from '../../../supabase/functions/push-cron/due';
 export const VAPID_PUBLIC_KEY =
   'BNrtKkw1CQMPFit7es3izX3RM4Uiiw-nUM6LCWpTMM_nRyEwUZDmDmElmpR4Ximpwbys9l0ZVAsBucYoBnJrOA0';
 
-export type PushKind = 'daily' | 'trainer' | 'weekly';
+export type PushKind = 'daily' | 'trainer' | 'weekly' | 'events';
 export type PushPrefs = Record<PushKind, boolean>;
 
-export const PUSH_OFF: PushPrefs = { daily: false, trainer: false, weekly: false };
-export const PUSH_ON: PushPrefs = { daily: true, trainer: true, weekly: true };
+export const PUSH_OFF: PushPrefs = { daily: false, trainer: false, weekly: false, events: false };
+export const PUSH_ON: PushPrefs = { daily: true, trainer: true, weekly: true, events: true };
+
+export const anyOn = (p: PushPrefs) => p.daily || p.trainer || p.weekly || p.events;
+
+const PREF_COLUMNS = 'daily, trainer, weekly, events';
+
+function prefsOf(row: Partial<Record<PushKind, unknown>>): PushPrefs {
+  return { daily: !!row.daily, trainer: !!row.trainer, weekly: !!row.weekly, events: !!row.events };
+}
 
 export function pushSupported(): boolean {
   return typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window;
@@ -69,17 +77,17 @@ async function saveSubscription(sub: PushSubscription, week: WeekDay[], locale: 
   if (error) throw error;
 }
 
-/** O que está guardado para este aparelho. Sem linha, os três estão desligados. */
-export async function loadPushPrefs(): Promise<PushPrefs> {
+/** O que está guardado para este aparelho; `null` quando não está subscrito. */
+export async function loadPushPrefs(): Promise<PushPrefs | null> {
   const sub = await existingSubscription();
-  if (!sub) return PUSH_OFF;
+  if (!sub) return null;
   const { data, error } = await supabase
     .from('push_subscriptions')
-    .select('daily, trainer, weekly')
+    .select(PREF_COLUMNS)
     .eq('endpoint', sub.endpoint)
     .maybeSingle();
-  if (error || !data) return PUSH_OFF;
-  return { daily: !!data.daily, trainer: !!data.trainer, weekly: !!data.weekly };
+  if (error || !data) return null;
+  return prefsOf(data);
 }
 
 /**
@@ -92,7 +100,7 @@ export async function savePushPrefs(prefs: PushPrefs, week: WeekDay[], locale: L
   if (!reg) return PUSH_OFF;
   let sub = await reg.pushManager.getSubscription();
 
-  if (!prefs.daily && !prefs.trainer && !prefs.weekly) {
+  if (!anyOn(prefs)) {
     if (sub) {
       await supabase.from('push_subscriptions').delete().eq('endpoint', sub.endpoint);
       await sub.unsubscribe();
@@ -132,37 +140,109 @@ export function usePushWeek(): WeekDay[] {
   );
 }
 
+// ---- o canal e-mail (notificacoes-por-email, T3) ----------------------------
+//
+// Uma linha por conta em `email_subscriptions` (supabase/021_email_e_eventos.sql), escrita
+// pela app: a RLS só deixa o dono. O endereço não se guarda, é o da conta, e o servidor
+// lê-o na hora. Os quatro interruptores são os mesmos do telemóvel.
+
+/** O e-mail da conta com sessão, ou `null` sem sessão. */
+export async function accountEmail(): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  return data.session?.user.email ?? null;
+}
+
+async function accountId(): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  return data.session?.user.id ?? null;
+}
+
+/** O que está guardado para o e-mail desta conta; `null` com o canal desligado. */
+export async function loadEmailPrefs(): Promise<PushPrefs | null> {
+  const uid = await accountId();
+  if (!uid) return null;
+  const { data, error } = await supabase
+    .from('email_subscriptions')
+    .select(PREF_COLUMNS)
+    .eq('user_id', uid)
+    .maybeSingle();
+  if (error || !data) return null;
+  return prefsOf(data);
+}
+
+/** Liga (ou atualiza) o canal com estes avisos; `null` desliga-o e a linha sai. */
+export async function saveEmailPrefs(prefs: PushPrefs | null, week: WeekDay[], locale: Locale): Promise<PushPrefs | null> {
+  const uid = await accountId();
+  if (!uid) return null;
+  if (!prefs) {
+    const { error } = await supabase.from('email_subscriptions').delete().eq('user_id', uid);
+    if (error) throw error;
+    return null;
+  }
+  const { error } = await supabase
+    .from('email_subscriptions')
+    .upsert({ user_id: uid, tz: timeZone(), locale, week, ...prefs }, { onConflict: 'user_id' });
+  if (error) throw error;
+  return prefs;
+}
+
 const SYNCED_KEY = 'fitness.push.synced';
+const EMAIL_SYNCED_KEY = 'fitness.email.synced';
+
+function lastStamp(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null; /* sem armazenamento, volta a gravar: é idempotente */
+  }
+}
+
 
 /**
- * Mantém a semana, o fuso e a língua da subscrição em dia: um dia arrastado ou um
+ * Mantém a semana, o fuso e a língua em dia nos dois canais: um dia arrastado ou um
  * exercício acrescentado muda o que o aviso das 10:00 tem de dizer. Só escreve quando
- * mudou alguma coisa e só se este aparelho já está subscrito. Não desenha nada.
+ * mudou alguma coisa, e só no canal que está ligado (o aparelho subscrito, a linha do
+ * e-mail da conta). Não desenha nada.
  */
 export function PushWeekSync() {
   const week = usePushWeek();
   const { locale } = useLocale();
 
   useEffect(() => {
-    if (!week.length || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    if (!week.length) return;
     const stamp = JSON.stringify([week, locale, timeZone()]);
-    let last: string | null = null;
-    try {
-      last = localStorage.getItem(SYNCED_KEY);
-    } catch {
-      /* sem armazenamento, volta a gravar: é idempotente */
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && lastStamp(SYNCED_KEY) !== stamp) {
+      void (async () => {
+        const sub = await existingSubscription();
+        if (!sub) return;
+        try {
+          await saveSubscription(sub, week, locale);
+          localStorage.setItem(SYNCED_KEY, stamp);
+        } catch {
+          /* Sem rede fica para a próxima abertura. */
+        }
+      })();
     }
-    if (last === stamp) return;
-    void (async () => {
-      const sub = await existingSubscription();
-      if (!sub) return;
-      try {
-        await saveSubscription(sub, week, locale);
-        localStorage.setItem(SYNCED_KEY, stamp);
-      } catch {
-        /* Sem rede fica para a próxima abertura. */
-      }
-    })();
+
+    if (lastStamp(EMAIL_SYNCED_KEY) !== stamp) {
+      void (async () => {
+        const uid = await accountId();
+        if (!uid) return;
+        // Sem linha, o update não mexe em nada: o canal continua desligado.
+        const { error } = await supabase
+          .from('email_subscriptions')
+          .update({ week, locale, tz: timeZone() })
+          .eq('user_id', uid);
+        if (!error) {
+          try {
+            localStorage.setItem(EMAIL_SYNCED_KEY, stamp);
+          } catch {
+            /* idem */
+          }
+        }
+      })();
+    }
   }, [week, locale]);
 
   return null;

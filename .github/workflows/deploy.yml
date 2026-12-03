@@ -1,0 +1,48 @@
+# Publica a app compilada no GitHub Pages, em https://edsonwade.github.io/fitness/.
+#
+# notificacoes-por-email, T4 (2026-12-03): o Pages servia o index.html por compilar
+# (<script src="/src/main.tsx">), e o "Abrir a app" do e-mail dava 404. O build tem
+# base '/fitness/' (vite.config.ts) e o postbuild copia index.html para 404.html, para o
+# createBrowserRouter abrir os links diretos (calendario?dia=…) que o Pages não conhece.
+#
+# Precisa de: Settings › Pages › Source = "GitHub Actions".
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
