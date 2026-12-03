@@ -87,6 +87,17 @@ export const en = {
     createdBody: 'Confirm your email and then sign in here.',
     resetSent: 'We sent a recovery link to your email.',
     resetNeedEmail: 'Write your email first.',
+    newPwTitle: "New password",
+    newPwLead: "Choose a new password for",
+    newPwLabel: "New password",
+    newPwSave: "Save and sign in",
+    newPwSaving: "Saving",
+    newPwCancel: "Cancel",
+    newPwDone: "Password changed.",
+    errSamePassword: "Choose a password different from the old one.",
+    linkExpiredTitle: "This link is no longer valid",
+    linkExpiredBody: "The recovery link has expired or was already used. Ask for another one with \"I forgot my password\".",
+    linkExpiredAction: "Ask for another link",
   },
 
   nav: {

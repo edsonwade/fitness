@@ -1,5 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 
+import { captureRecoveryFromUrl } from '../features/auth/recovery';
+
 /**
  * Supabase client.
  *
@@ -13,6 +15,9 @@ import { createClient } from '@supabase/supabase-js';
  */
 const SUPABASE_URL = 'https://loiiwelbzbweacpwpzil.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_739Cd4HJWV5VWDeOZ765XQ_QwiBDIow';
+
+// Antes do cliente, que apaga o `#…&type=recovery` quando o lê (B3 de notificacoes-por-email).
+captureRecoveryFromUrl();
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {

@@ -19,6 +19,15 @@ export function rememberChoice(on: boolean) {
   }
 }
 
+/** Esta aba conta como a mesma sessão (o link de recuperação abre aba nova). */
+export function keepThisTab() {
+  try {
+    sessionStorage.setItem(ALIVE, '1');
+  } catch {
+    // Sem storage, shouldForget devolve false e a sessão fica.
+  }
+}
+
 export function remembered(): boolean {
   try {
     return localStorage.getItem(KEY) !== '0';

@@ -358,7 +358,7 @@ export function AuthGate() {
 }
 
 /** One field of the gate: small bold label above a light glass input, eye on secrets. */
-function AuthField({
+export function AuthField({
   label,
   value,
   onChange,
