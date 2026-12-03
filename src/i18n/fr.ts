@@ -84,7 +84,7 @@ export const fr = {
 
     createdTitle: 'Compte créé',
     createdBody: 'Confirme ton email, puis connecte-toi ici.',
-    resetSent: 'Nous avons envoyé un lien de récupération à ton email.',
+    resetSent: 'Nous avons envoyé un lien de récupération à ton email. Le lien est valable 10 minutes et ne sert qu’une fois.',
     resetNeedEmail: 'Écris d’abord ton email.',
     newPwTitle: "Nouveau mot de passe",
     newPwLead: "Choisis un nouveau mot de passe pour",
@@ -95,7 +95,7 @@ export const fr = {
     newPwDone: "Mot de passe modifié.",
     errSamePassword: "Choisis un mot de passe différent de l’ancien.",
     linkExpiredTitle: "Ce lien n’est plus valide",
-    linkExpiredBody: "Le lien de récupération a expiré ou a déjà été utilisé. Demandes-en un autre avec « J’ai oublié mon mot de passe ».",
+    linkExpiredBody: "Le lien de récupération a expiré ou a déjà été utilisé. Le lien est valable 10 minutes et ne sert qu’une fois. Demandes-en un autre avec « J’ai oublié mon mot de passe ».",
     linkExpiredAction: "Demander un autre lien",
   },
 

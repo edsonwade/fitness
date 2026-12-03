@@ -86,7 +86,7 @@ export const es = {
 
     createdTitle: 'Cuenta creada',
     createdBody: 'Confirma el email y después entra aquí.',
-    resetSent: 'Te enviamos un enlace de recuperación a tu email.',
+    resetSent: 'Te enviamos un enlace de recuperación a tu email. El enlace vale 10 minutos y solo se usa una vez.',
     resetNeedEmail: 'Escribe tu email primero.',
     newPwTitle: "Nueva contraseña",
     newPwLead: "Elige una contraseña nueva para",
@@ -97,7 +97,7 @@ export const es = {
     newPwDone: "Contraseña cambiada.",
     errSamePassword: "Elige una contraseña distinta de la anterior.",
     linkExpiredTitle: "Este enlace ya no es válido",
-    linkExpiredBody: "El enlace de recuperación ha caducado o ya se usó. Pide otro en \"Olvidé mi contraseña\".",
+    linkExpiredBody: "El enlace de recuperación ha caducado o ya se usó. El enlace vale 10 minutos y solo se usa una vez. Pide otro en \"Olvidé mi contraseña\".",
     linkExpiredAction: "Pedir otro enlace",
   },
 

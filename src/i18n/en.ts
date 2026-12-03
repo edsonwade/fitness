@@ -85,7 +85,7 @@ export const en = {
 
     createdTitle: 'Account created',
     createdBody: 'Confirm your email and then sign in here.',
-    resetSent: 'We sent a recovery link to your email.',
+    resetSent: 'We sent a recovery link to your email. The link lasts 10 minutes and works only once.',
     resetNeedEmail: 'Write your email first.',
     newPwTitle: "New password",
     newPwLead: "Choose a new password for",
@@ -96,7 +96,7 @@ export const en = {
     newPwDone: "Password changed.",
     errSamePassword: "Choose a password different from the old one.",
     linkExpiredTitle: "This link is no longer valid",
-    linkExpiredBody: "The recovery link has expired or was already used. Ask for another one with \"I forgot my password\".",
+    linkExpiredBody: "The recovery link has expired or was already used. The link lasts 10 minutes and works only once. Ask for another one with \"I forgot my password\".",
     linkExpiredAction: "Ask for another link",
   },
 

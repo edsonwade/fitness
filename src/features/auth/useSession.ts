@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 
 import { supabase } from '../../data/supabase';
-import { clearRecovery, markRecovery, recoveryMark, type Recovery } from './recovery';
+import { clearRecovery, lapseRecovery, recoveryMark, startRecovery, type Recovery } from './recovery';
 import { shouldForget } from './remember';
 
 export type SessionState = {
@@ -31,6 +31,9 @@ export type RecoveryState = {
 export function useSession(): SessionState & RecoveryState {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  // B4: a janela de 10 min acabou com a app fechada. A marca passa a expirada aqui, e a
+  // sessão da recuperação termina no getSession de baixo.
+  const [lapsed] = useState(lapseRecovery);
   const [recovery, setRecovery] = useState<Recovery>(recoveryMark);
 
   useEffect(() => {
@@ -39,6 +42,11 @@ export function useSession(): SessionState & RecoveryState {
 
     supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
+      if (data.session && lapsed) {
+        void supabase.auth.signOut();
+        setLoading(false);
+        return;
+      }
       // "Lembrar-me" desligado e aba nova: a sessão de ontem não abre a app.
       if (data.session && shouldForget()) {
         void supabase.auth.signOut();
@@ -55,8 +63,8 @@ export function useSession(): SessionState & RecoveryState {
       // O link de recuperação cria uma sessão normal; sem isto a app abria sem pedir
       // a palavra-passe nova.
       if (event === 'PASSWORD_RECOVERY') {
-        markRecovery('set');
-        setRecovery('set');
+        startRecovery();
+        setRecovery(recoveryMark());
       }
       // A sessão que o getSession acima está a deitar fora não passa por aqui.
       if (next && shouldForget()) return;
@@ -78,7 +86,8 @@ export function useSession(): SessionState & RecoveryState {
       active = false;
       sub.subscription.unsubscribe();
     };
-  }, []);
+    // `lapsed` é lido uma vez no arranque e nunca muda.
+  }, [lapsed]);
 
   const endRecovery = useCallback(() => {
     clearRecovery();

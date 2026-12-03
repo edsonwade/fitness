@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 
 import { authErrorCode, supabase } from '../../data/supabase';
 import { useT } from '../../i18n/locale-context';
 import { AuthField } from './AuthGate';
-import type { Recovery } from './recovery';
+import { markRecovery, recoveryDeadline, type Recovery } from './recovery';
 import { checkPassword } from './validation';
 
 /**
@@ -38,6 +38,20 @@ export function NewPassword({
   const [formError, setFormError] = useState<string | null>(null);
   const [lost, setLost] = useState(false);
 
+  // B4: a janela da recuperação fecha aos 10 min, mesmo com o ecrã aberto. A sessão da
+  // recuperação termina aí, e o ecrã passa a "Este link já não é válido".
+  useEffect(() => {
+    if (recovery !== 'set') return;
+    const deadline = recoveryDeadline();
+    if (deadline === null) return;
+    const id = window.setTimeout(() => {
+      markRecovery('expired', deadline);
+      setLost(true);
+      void supabase.auth.signOut();
+    }, Math.max(0, deadline - Date.now()));
+    return () => window.clearTimeout(id);
+  }, [recovery]);
+
   // Sem sessão não há como guardar: o link expirou, ou a sessão caiu entretanto.
   const expired = recovery === 'expired' || lost || (!loading && !session);
 
@@ -63,11 +77,19 @@ export function NewPassword({
     setBusy(true);
     setFormError(null);
     const { error } = await supabase.auth.updateUser({ password });
-    setBusy(false);
     if (!error) {
+      // B4: como o Google e o GitHub, quem tinha a palavra-passe antiga perde as outras
+      // sessões. Se falhar, a palavra-passe já mudou e ele entra na mesma.
+      try {
+        await supabase.auth.signOut({ scope: 'others' });
+      } catch {
+        // segue
+      }
+      setBusy(false);
       onDone(true);
       return;
     }
+    setBusy(false);
     const m = error.message.toLowerCase();
     if (m.includes('session')) setLost(true);
     else if (m.includes('different')) setFormError(c.errSamePassword);
