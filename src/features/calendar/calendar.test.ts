@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { daySheet, dayState, daysInMonth, monthGrid, monthSummary, weekdayIndex, yearMap } from './calendar';
+import { dayFromQuery, daySheet, dayState, daysInMonth, monthGrid, monthSummary, weekdayIndex, yearMap } from './calendar';
 
 const REST = new Set([3, 6]); // Qui e Dom
 describe('o calendário', () => {
@@ -58,5 +58,18 @@ describe('a folha do dia', () => {
   });
   it('feito mas com a sessão ainda a carregar cai no plano, e não numa folha vazia', () => {
     expect(daySheet('done', false)).toBe('plan');
+  });
+});
+
+// notificacoes-por-email, T3: o botão "Abrir a app" do e-mail leva a calendario?dia=AAAA-MM-DD.
+describe('o dia do ?dia=', () => {
+  it('aceita uma data que existe', () => {
+    expect(dayFromQuery('2026-12-03')).toBe('2026-12-03');
+    expect(dayFromQuery('2028-02-29')).toBe('2028-02-29');
+  });
+  it('recusa o resto', () => {
+    for (const bad of [null, '', '2026-13-01', '2026-02-30', '2027-02-29', '03-12-2026', '2026-12-3', 'x']) {
+      expect(dayFromQuery(bad)).toBeNull();
+    }
   });
 });

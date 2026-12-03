@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 
 import { INTL_LOCALE } from '../../i18n';
 import { useLocale } from '../../i18n/locale-context';
 import { Icon } from '../../ui/Icon';
 import { useDays } from '../train/custom-days';
 import { localDate, sessionDate, useSessions } from '../train/sessions';
-import { dayState, monthGrid, monthSummary, yearMap, type DayState } from './calendar';
+import { dayFromQuery, dayState, monthGrid, monthSummary, yearMap, type DayState } from './calendar';
 import { DayAgendaSheet } from './DayAgendaSheet';
 import { datesWithEvents } from './events';
 import { useEvents } from './use-events';
@@ -35,8 +35,14 @@ export function Calendar() {
   const navigate = useNavigate();
   const today = localDate(new Date());
   const [view, setView] = useState<'month' | 'year'>('month');
-  const [ym, setYm] = useState(() => ({ y: Number(today.slice(0, 4)), m: Number(today.slice(5, 7)) }));
-  const [picked, setPicked] = useState<string | null>(null);
+  // ?dia= vem do botão "Abrir a app" do e-mail: abre nesse mês, com a folha desse dia.
+  const [params] = useSearchParams();
+  const [linked] = useState(() => dayFromQuery(params.get('dia')));
+  const [ym, setYm] = useState(() => {
+    const d = linked ?? today;
+    return { y: Number(d.slice(0, 4)), m: Number(d.slice(5, 7)) };
+  });
+  const [picked, setPicked] = useState<string | null>(linked);
   const { events } = useEvents();
   const eventDates = useMemo(() => datesWithEvents(events), [events]);
 
